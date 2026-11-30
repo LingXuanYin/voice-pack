@@ -6,6 +6,7 @@
 //                                   没有声明，一个声音一个声音地配（第 5c 步），和没有这一项时一字不差；调用方给了 options.scene: false（明说分开），一行一个请求（第 5c 步；第 5b 步按 minChars 并的短行例外）
 //   @capability text-to-dialogue    可选：一场戏一个请求（第 5a、7 步），要和 scene-in-request 一起有；只有它、没声明 scene-in-request，配音不用它
 //   @capability seed-in-request     可选：环境声明有它，每个合成请求（voice-cloning、text-to-dialogue）给同一个固定的 seed（DUB_SEED，第 7 步）；没有声明就不给
+//   @capability history-in-request  可选：环境声明有它（voice-cloning 收 history、返回带 url），因为放不下切开的几块带前一块的录音当历史轮（第 5d 步）；没有声明，和没有这一项时一字不差
 //   @capability speaker-verification 可选：环境有它，每一段合成出来以后量一次和所用参考的说话人相似度，写进报告（第 9 步）；没有就不量，报告写明没量
 //   @capability phoneme-markers     可选：环境声明有它，读音词表的音素（拼音、Arpabet、日文罗马字）写成音素标签，换掉原来的词（第 4 步）
 //   @capability phoneme-in-text     可选：环境只声明了它（没有 phoneme-markers），读音词表的拼音发送前写成 SSML（第 4、7 步）
@@ -168,6 +169,8 @@
 //     一句话中间不停；调用方明说分开（scene: false）时行与行之间：一行一个请求是调用方要的，行与行之间照台本的停顿，不另加；章节、换声音（台本写的边界）、一场戏的前后
 //     （例外：dub 把一场切成几场、切口两边是同一个人的，第 5a 步加）。
 //     只因为换了参考段切开的（一行一段参考，所以是行与行之间换了语言、包里有那种语言的默认段），后一块的 unit.cutBefore 是 'language'，注意 language_cut 列出这几处。
+//   5d 历史轮（环境声明了 history-in-request 才有，lib/dub-history.mjs 文件头）：因为放不下切开的一块，请求带前一块的录音地址和发出去的文字（history: [{ url, text }]），这样的几块串行；
+//     unit.recording、unit.history 记着，没带上的记注意 history_missing，一场戏的块不带记 history_not_carried；options.historyFrom 是命令行 --history-from 给的，options.history 是 false 的不做。
 //   5b 有下限（minChars，环境声明的；没有就跳过这一步）：一段的字数不到下限，就和后面的一段并成一段（joinShort 为 true 时），直到够下限或者没有可并的。
 //     并段的规则：同一个声音（台本里的声音都是这个包，voice_unknown 保证），
 //     中间没有停顿（前一段没有停顿要求，后一段前面也没有），语速一样、起伏一样（一个请求只带一个起伏，第 7 步）；这里还多一条：参考段一样（同一个声音说这句的参考，见第 3 步）；
@@ -427,6 +430,7 @@ import { decodeAudio, decodeFailureKind } from '../tools/audio-decode.mjs';
 import { expectedSpeechMs, UNFINISHED_BELOW } from './speech-length.mjs';
 import { MIN_MAX_CHARS, DEFAULT_MAX_SPOKEN_CHARS, spokenLength } from './synthesis-limits.mjs';
 import { cueWords, MAX_CUE_WORDS, MAX_OPENING_CUE_WORDS } from './cue-length.mjs';
+import { historyOptions, historyFor } from './dub-history.mjs';
 
 export const FEATURE = 'dub';
 /** unit.error.code：比合成能力的下限短、并不了的那一段（第 5b 步）。make-pack 的试合成也认这个码，把它记成「没合成」，不是「暂时出错」。 */
@@ -508,6 +512,7 @@ const isPerPackOption = (value) => {
 };
 const isSetupOption = (setup) => setup === false || isPerPackOption(setup);
 
+
 function readOptions(options) {
   if (!isPlainObject(options)) throw invalid('options', 'options must be an object');
   const concurrency = options.concurrency ?? DEFAULT_CONCURRENCY;
@@ -541,8 +546,9 @@ function readOptions(options) {
   const minSimilarity = options.minSimilarity ?? null;
   if (minSimilarity !== null && (typeof minSimilarity !== 'number' || !Number.isFinite(minSimilarity))) throw invalid('minSimilarity', 'minSimilarity must be a finite number (pieces whose speaker similarity is below it are flagged, step 9; the range of the number depends on speaker-verification in the environment), or omitted');
   if (options.allowCrossLanguage !== undefined && typeof options.allowCrossLanguage !== 'boolean') throw invalid('allowCrossLanguage', 'allowCrossLanguage must be true or false (true: dub even when the reference segment is not in the language of this line, a cross-language clone, which carries an accent; see step 3a in the file header)');
+  const { history, historyFrom } = historyOptions(options);
   if (options.languageMarks !== undefined && typeof options.languageMarks !== 'boolean') throw invalid('languageMarks', 'languageMarks must be true or false (false: a cross-language line does not need a name pair at its start and gets no language cue on either side, the script is sent as written; see step 7c in the file header)');
-  return { concurrency, maxChars, maxSpokenChars, minChars, maxPauseInRequestMs, maxSpeakers, targetDurationMs, minSimilarity, scene: options.scene ?? true, joinShort: options.joinShort ?? true, allowCrossLanguage: options.allowCrossLanguage ?? false, languageMarks: options.languageMarks ?? true, onUnit: options.onUnit, onPlan: options.onPlan, reuse: options.reuse, previousSeed: options.previousSeed, labels: options.labels, speed: options.speed, expressiveness: options.expressiveness, setup: options.setup ?? null, referenceTag: options.referenceTag ?? null, only: options.only, runtimesOf: options.runtimesOf };
+  return { concurrency, maxChars, maxSpokenChars, minChars, maxPauseInRequestMs, maxSpeakers, targetDurationMs, minSimilarity, scene: options.scene ?? true, joinShort: options.joinShort ?? true, allowCrossLanguage: options.allowCrossLanguage ?? false, languageMarks: options.languageMarks ?? true, history, historyFrom, onUnit: options.onUnit, onPlan: options.onPlan, reuse: options.reuse, previousSeed: options.previousSeed, labels: options.labels, speed: options.speed, expressiveness: options.expressiveness, setup: options.setup ?? null, referenceTag: options.referenceTag ?? null, only: options.only, runtimesOf: options.runtimesOf };
 }
 
 // ---------------------------------------------------------------- 几个包
@@ -2164,7 +2170,7 @@ async function buildPlan(env, packInput, script, options) {
     scripts: packs.flatMap((pack) => perPack.get(pack).scripts.map((entry) => ({ entry: entry.entry, runtime: entry.runtime, hooks: [...HOOKS], ...(many ? { pack: pack.manifest.id } : {}) }))),
     missingRuntimes: inUse.flatMap((pack) => missingScriptRuntimes(envFor(env, settings, pack), perPack.get(pack).scripts, FEATURE).map((item) => (many ? { ...item, pack: pack.manifest.id } : item))),
     // phoneme-markers、phoneme-in-text、scene-in-request、speaker-verification、seed-in-request 只在环境有它的时候才写进来：没有的环境，计划和 dub.json 的 capabilities 和没有这一项时一字不差
-    capabilities: { 'voice-cloning': hasCapability(env, 'voice-cloning'), ...(markersOn ? { 'phoneme-markers': true } : {}), ...(hasCapability(env, 'phoneme-in-text') ? { 'phoneme-in-text': true } : {}), ...(hasCapability(env, 'scene-in-request') ? { 'scene-in-request': true } : {}), ...(verifying ? { 'speaker-verification': true } : {}), ...(seeding ? { 'seed-in-request': true } : {}) },
+    capabilities: { 'voice-cloning': hasCapability(env, 'voice-cloning'), ...(markersOn ? { 'phoneme-markers': true } : {}), ...(hasCapability(env, 'phoneme-in-text') ? { 'phoneme-in-text': true } : {}), ...(hasCapability(env, 'scene-in-request') ? { 'scene-in-request': true } : {}), ...(verifying ? { 'speaker-verification': true } : {}), ...(seeding ? { 'seed-in-request': true } : {}), ...(hasCapability(env, 'history-in-request') ? { 'history-in-request': true } : {}) },
     // 第 9 步：这一次量不量说话人相似度，阈值是多少（没给是 null，只报数、不标）
     speakerSimilarity: verifying ? { measured: true, minSimilarity: settings.minSimilarity } : { measured: false, reason: 'capability_missing', capability: 'speaker-verification', minSimilarity: settings.minSimilarity },
     notes,
@@ -2250,6 +2256,7 @@ export async function dubScript(env, pack, script, options = {}) {
   const clone = requireCapability(env, 'voice-cloning');
   for (const owner of packsInUse(packs, plan.units)) assertScriptRuntimes(envFor(env, settings, owner), owner.scripts(FEATURE), FEATURE);
   const todo = plan.units.filter((unit) => unit.status === 'planned');
+  const history = historyFor(env, plan, settings); // 第 5d 步（lib/dub-history.mjs）：环境声明了 history-in-request，因为放不下切开的一块带前一块的录音和发出去的文字，这样的几块串行
   await settings.onPlan?.(plan, { calls: { count: todo.length } }); // 花钱之前：该核对的都核对过了，一次计费的调用都还没发生；调用方在这里说明费用、检查输出位置，抛错就停
   // 参考按（哪个包，哪一段）取一次：几个包的参考段 id 可能一样，所以带上包 ID
   const referenceKey = (pack, segmentId) => `${pack ?? ''}\u0000${segmentId}`;
@@ -2376,6 +2383,11 @@ export async function dubScript(env, pack, script, options = {}) {
     const sentText = applyPhonemes(markedLine(withOpening(spoken, unit.openingCue), unit.languageMarks), phonemesOf.get(owner) ?? [], { ssml: false }).text;
     const call = { text: sentText, ref_audio: clip, ref_text: markedReference(refTextOf(segment), unit.languageMarks, unit.referenceName), ...(unit.seed === undefined ? {} : { seed: unit.seed }), ...(unit.expressiveness === undefined ? {} : { expressiveness: unit.expressiveness }) }; // seed：环境收 seed 才有；expressiveness：取到了才有，调用方给的或设定固定的（都在第 7 步）
     if (offers.length > 0) call.enhancers = offers;
+    const carrying = history.carry(unit); // 第 5d 步：因为放不下切开的一块，带前一块的录音和发出去的文字；没有就没有这个键
+    if (carrying !== null) {
+      call.history = carrying.turns;
+      unit.history = { after: carrying.after };
+    }
 
     let result;
     try {
@@ -2403,6 +2415,7 @@ export async function dubScript(env, pack, script, options = {}) {
     succeeded = true;
     unit.spoken = spoken;
     unit.audio = fromModel;
+    history.record(unit, result, sentText); // 环境给的录音地址和发出去的文字：下一块、下一次配音要带（第 5d 步）
     Object.assign(unit, reported); // model，换过模型时还有 modelChange（见文件头「模型」）
     unit.enhancers = { offered: unit.enhancers.offered, used };
     await afterSynthesis(unit, async (at) => {
@@ -2431,8 +2444,12 @@ export async function dubScript(env, pack, script, options = {}) {
     await settings.onUnit?.(unit);
   }
 
-  await pool(todo, settings.concurrency, runUnit);
+  // 串行的几块（第 5d 步，lib/dub-history.mjs）：接着前一块的排在前一块后面一块一块做；别的各自一串，照旧按并发数同时做
+  await pool(history.groups(todo), settings.concurrency, async (group) => {
+    for (const unit of group) await runUnit(unit);
+  });
   if (stopped) throw textRejectedStop(rejected); // 在做的几段都做完了（pool 等它们），再抛
+  plan.notes.push(...history.notes()); // 第 5d 步：该带历史轮可没带上的块
   // 第 8 步：变不到目标时长的段（超出变速的上下限、按最近的那一头变的；环境没有 ffmpeg、没变速的），合成完一起说
   const missed = plan.units.filter((unit) => unit.status === 'ok' && unit.targetDuration !== undefined && (unit.targetDuration.limit !== undefined || unit.targetDuration.speed === null));
   if (missed.length > 0) {

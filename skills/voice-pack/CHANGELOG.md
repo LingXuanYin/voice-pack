@@ -8,6 +8,11 @@ Entries for 2.7.0 and earlier are not in the base part (every pack carries a who
 Entries for 3.0.0-beta.2 to 3.0.0-beta.10 are not in the base part either, to keep the file under the base part's size limit for each file: they are in the CHANGELOG.md of the 3.0.0-beta.24 release (https://github.com/LingXuanYin/voice-pack/blob/v3.0.0-beta.24/skills/voice-pack/CHANGELOG.md) and in each version's GitHub release notes. The 3.0.0-beta.1 entry stays: it says what 3.0.0 changes from 2.x.
 3.0.0-beta.2 到 3.0.0-beta.10 的条目也不放在基础部分里（这个文件要在基础部分每个文件的大小上限以内），在 3.0.0-beta.24 发布的 CHANGELOG.md 里（<https://github.com/LingXuanYin/voice-pack/blob/v3.0.0-beta.24/skills/voice-pack/CHANGELOG.md>），每个版本的 GitHub 发布说明里也有。3.0.0-beta.1 那一条留着：它写的是 3.0.0 和 2.x 比改了什么。
 
+## 3.5.1-beta.1 — 2026-11-30
+
+- **Scene 3 dubbing carries one earlier take as history.** When `dub` itself cuts a long text into blocks, or a run of scenes that follow each other is dubbed, a block that was cut only because it did not fit is sent with the recording of the block before it (one turn: the previous take, never more). Where the mood turns sharply at the seam, no history is carried; blocks of different speakers in the same scene carry none either. It needs the environment to declare the new capability `history-in-request`; an environment that does not declare it gets the old behaviour, with the note `history_not_supported`. (`lib/dub-history.mjs`, `models/scene3.md`, `references/dub.md`, `vocab/capabilities.json`)
+- **scene 3 配音把前一条录音当历史带上。** `dub` 自己把长文本切成几块、或者前后相连的几场戏一起配时，因为放不下才切开的一块，请求里带上前一块的录音（只带一轮：前一条，不再多）。情绪在接缝处急转的，不带；多个人物在同一场里的，也不带。需要环境声明新的能力 `history-in-request`；没声明的环境照旧，并给出提示 `history_not_supported`。（`lib/dub-history.mjs`、`models/scene3.md`、`references/dub.md`、`vocab/capabilities.json`）
+
 ## 3.5.0 — 2026-11-26
 
 - **No voice is designed any more.** The `design` command, `clean-room --designed` and `make-pack --design-source` are gone, and so are the steps that made a pack from a designed voice. A pack made from a design earlier still reads, dubs, and makes a new version with `--previous`, which carries its design source on.
