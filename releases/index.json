@@ -390,6 +390,12 @@
       "protocol": "3.0",
       "size": 4366020,
       "sha256": "7e2e2e1b468e2a27d657354d10802cd84b342048fcb64ed528bce2f32ff69cb0"
+    },
+    {
+      "version": "3.5.1-beta.1",
+      "protocol": "3.0",
+      "size": 4393084,
+      "sha256": "aabb2986f2d97dfb62a271d7ae1066a2e0657135ef20b0ed96c6229fe2c98f2e"
     }
   ]
 }
