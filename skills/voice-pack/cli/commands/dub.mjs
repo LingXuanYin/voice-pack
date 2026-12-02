@@ -75,6 +75,10 @@
 //                同一行里接着写「台本在这里没写停顿，按默认停 N 毫秒」；没有 cutBefore 的，单独写一行：包里有配音脚本的是「包里有配音脚本，每一段单独一个请求…」，
 //                别的是「和前一段分成两个请求配（开头的提示、语速或参考不同）…」。--no-scene 时行与行之间不加。
 //   --concurrency 并发数，默认 2。
+//   --history-from <上一次配音的 dub.json>   接着上一次配音往下配（前后相连的几场戏，一场一次 dub）：取那份 dub.json 里最后一块（要做成了、带着 recording），它的录音地址和发出去的文字作为一轮历史轮，
+//                带在这一次头一块的请求里，（lib/dub.mjs 第 5d 步）；那份文件读不了、不是 dub.json 是用法错误；没有可带的（最后一块是一场戏、没做成、没有录音地址），照常配，注意 history_missing（details.earlier 为 true）；头一块是一场戏（多人同场）的不带，注意 history_not_carried；
+//                环境没声明 history-in-request 的，给了也不带，注意 history_not_supported。
+//   --no-history 这一次一块都不带历史轮（包括因为放不下切开的几块，它们本来从第二块起带前一块的），几块也不串行。和 --history-from 不同时给。平台说历史录音放不下、取不到时，用它重配那一块。
 //   --no-scene   明说分开：不按一场戏一个请求配，一行一个请求（lib/dub.mjs 第 5a、5c 步；同一个声音接着说的几行也不并，同一行里的几句照旧一个请求）：环境声明了 text-to-dialogue 和 scene-in-request、
 //                又给了几个包时，几个人轮流说的一段话默认是一个请求、一个音频（输出里是 <序号>-scene.<扩展名>，一个文件里有整场的几轮，每一行没有各自的音频）；
 //                没给这个开关时，同一个声音接着说的几行放得下就并成一个请求。要每一行一个文件、或者只重做某一行，就给这个开关。
@@ -176,11 +180,11 @@ import { spokenLength } from '../../lib/synthesis-limits.mjs';
 import { ARPABET_ALPHABET, ROMAJI_ALPHABET } from '../../lib/pronunciation-lexicon.mjs';
 
 export const summary = 'Dub a script with a voice pack: the reference for each line, the pronunciation lexicon, cues passed to the model unchanged, enhancers, the scripts in the pack';
-export const usage = `dub <pack directory>|--pack <pack directory>... <script file|-> --out <directory> ${ADAPTER_USAGE} [--language|--emotion|--style|--energy <tag>] [--instructions <text> (removed: giving it reports dub_input_invalid)] [--speed <factor>] [--expressiveness <0 to 100>] [--setup <name>|<pack>=<name>]... [--no-setup] [--reference-tag <tag>|<pack>=<tag>]... [--target-duration-ms <milliseconds>] [--min-similarity <number>] [--only <number,number>] [--max-chars <number>] [--concurrency <1-8>] [--no-scene] [--allow-cross-language] [--no-language-marks] [--dry-run] [--json]`;
+export const usage = `dub <pack directory>|--pack <pack directory>... <script file|-> --out <directory> ${ADAPTER_USAGE} [--language|--emotion|--style|--energy <tag>] [--instructions <text> (removed: giving it reports dub_input_invalid)] [--speed <factor>] [--expressiveness <0 to 100>] [--setup <name>|<pack>=<name>]... [--no-setup] [--reference-tag <tag>|<pack>=<tag>]... [--target-duration-ms <milliseconds>] [--min-similarity <number>] [--only <number,number>] [--max-chars <number>] [--concurrency <1-8>] [--no-scene] [--history-from <the dub.json of the dub before>] [--no-history] [--allow-cross-language] [--no-language-marks] [--dry-run] [--json]`;
 
 /** 命令认的选项（传给 parseArgs 的那份；--json 由 runner 取走，适配器的参数由 takeAdapterArguments 取走，都不在表里）。用法里要都写出来，约定见 cli/input.mjs 文件头。 */
 export const FLAGS = {
-  out: 'string', 'dry-run': 'boolean', 'no-scene': 'boolean', 'allow-cross-language': 'boolean', 'no-language-marks': 'boolean', only: 'string', 'max-chars': 'number', concurrency: 'number',
+  out: 'string', 'dry-run': 'boolean', 'no-scene': 'boolean', 'history-from': 'string', 'no-history': 'boolean', 'allow-cross-language': 'boolean', 'no-language-marks': 'boolean', only: 'string', 'max-chars': 'number', concurrency: 'number',
   language: 'string', emotion: 'string', style: 'string', energy: 'string', instructions: 'string' /* 拿掉了，只为报 dub_input_invalid（lib/dub.mjs） */, speed: 'number', expressiveness: 'string' /* 不在这里按数字解析：不是数的值也要报 dub_input_invalid（lib/dub.mjs），不是用法错误 */, setup: 'strings', 'no-setup': 'boolean', 'reference-tag': 'strings', pack: 'strings',
   'target-duration-ms': 'number', 'min-similarity': 'number',
 };
@@ -610,6 +614,7 @@ function reuser({ previous, out, minSimilarity, current }) {
       ...(before.targetDuration === undefined ? {} : { targetDuration: before.targetDuration }),
       ...(before.speedChange === undefined ? {} : { speedChange: before.speedChange }),
       ...(before.enhancers === undefined ? {} : { enhancers: before.enhancers }),
+      ...(before.recording === undefined ? {} : { recording: before.recording }), // 环境给的录音地址和发出去的文字跟着文件走：下一块、下一次配音还要带它（lib/dub.mjs 第 5d 步）
       // seed 也跟着文件走（文件头「--only 换 seed」）：那个文件是用哪个 seed 配的，--only 换过的连 seedChange 一起；下一次 --only 这一句，按它加 1。
       // 上一次没给 seed 的（那时的环境不收 seed），这一句也不记 seed（规划时按这一次的环境写上的固定 seed 不是那个文件用的）
       ...(before.seed === undefined ? { seed: undefined } : { seed: before.seed }),
@@ -820,6 +825,7 @@ function render(report, { packArguments, scriptArgument, out, planOnly, redo, on
     }
     const expressiveness = expressivenessText(report, unit);
     if (expressiveness !== null) lines.push(`     ${expressiveness}`);
+    if (unit.history !== undefined) lines.push(`     history turn: ${unit.history.after === 'earlier' ? 'the last recording of the dub before (--history-from)' : `the recording of piece ${unit.history.after + 1}`} goes with this request as its history`);
     // 文字输出不写 seed，也不写「换了 seed」这一行：--only 重配一条会得到不同的一条，agent 读的文档只讲这一点（文件头「--only 换 seed」）
     // 停顿、语速和目标时长：和 --json 里这一句的 pauseBeforeMs、pauseAfterMs、speed、targetDuration 说的是一回事（前面的停顿挂在后一句上，以前文字输出里看不到）
     const timing = [
@@ -904,6 +910,8 @@ function redoFlags(options) {
   if (options['max-chars'] !== undefined) parts.push(`--max-chars ${options['max-chars']}`);
   if (options.concurrency !== undefined) parts.push(`--concurrency ${options.concurrency}`);
   if (options['no-scene'] === true) parts.push('--no-scene');
+  if (options['history-from'] !== undefined) parts.push(`--history-from ${quoteArgument(options['history-from'])}`);
+  if (options['no-history'] === true) parts.push('--no-history');
   if (options['allow-cross-language'] === true) parts.push('--allow-cross-language');
   if (options['no-language-marks'] === true) parts.push('--no-language-marks');
   return parts;
@@ -988,6 +996,20 @@ export async function run(args, ctx) {
   // 一个包：脚本的运行时直接放进环境（和原来一样）；几个包：每个包的脚本在它自己的目录里运行，由 runtimesOf 按包取（见 lib/dub.mjs 的 envFor）
   if (packs.length === 1) env = { ...env, runtimes: runtimes.get(packs[0].manifest.id) };
 
+  // --history-from：上一次配音的 dub.json，取它最后一块的录音（做成了、带着 recording 的），带在这一次头一块的请求里（lib/dub.mjs 第 5d 步）
+  if (options['history-from'] !== undefined && options['no-history'] === true) return usageProblem(ctx, usage, 'Give --history-from or --no-history, not both (--no-history carries no history turn at all)');
+  let historyFrom;
+  if (options['history-from'] !== undefined) {
+    let earlier;
+    try {
+      earlier = JSON.parse(fs.readFileSync(path.resolve(ctx.cwd, options['history-from']), 'utf8'));
+    } catch {
+      return usageProblem(ctx, usage, `--history-from: cannot read ${options['history-from']} as a dub.json (give the dub.json that the dub before wrote in its --out directory)`);
+    }
+    if (!isPlainRecord(earlier) || !Array.isArray(earlier.units)) return usageProblem(ctx, usage, `--history-from: ${options['history-from']} is not a dub.json (it has no units)`);
+    const last = earlier.units.at(-1); // 紧挨着的一块：它没做成、没有录音（一场戏、没有地址），就没有可带的，不往前找更早的
+    historyFrom = last?.status === 'ok' && last.recording ? [{ url: last.recording.url, text: last.recording.text }] : null;
+  }
   const script = readScript(ctx, scriptArgument);
   const labels = Object.fromEntries(LABEL_FLAGS.filter((name) => options[name] !== undefined).map((name) => [name, options[name]]));
   const adapterMaxChars = maxCharsOf(adapters);
@@ -1011,6 +1033,8 @@ export async function run(args, ctx) {
     ...(adapterMaxPauseInRequestMs !== undefined ? { maxPauseInRequestMs: adapterMaxPauseInRequestMs } : {}),
     ...(adapterMaxSpeakers !== undefined ? { maxSpeakers: adapterMaxSpeakers } : {}),
     ...(options['no-scene'] === true ? { scene: false } : {}),
+    ...(options['no-history'] === true ? { history: false } : {}),
+    ...(historyFrom === undefined ? {} : { historyFrom }),
     ...(options['allow-cross-language'] === true ? { allowCrossLanguage: true } : {}),
     ...(options['no-language-marks'] === true ? { languageMarks: false } : {}),
     ...(packs.length > 1 ? { runtimesOf: (pack) => runtimes.get(pack.manifest.id) } : {}),

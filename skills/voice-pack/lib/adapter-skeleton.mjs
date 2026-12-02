@@ -32,6 +32,7 @@
 // @capability phoneme-markers
 // @capability scene-in-request
 // @capability seed-in-request
+// @capability history-in-request
 import { DECLARED_CAPABILITIES } from '../protocol/lib/env.mjs';
 
 export const NOT_IMPLEMENTED = 'adapter_not_implemented';
