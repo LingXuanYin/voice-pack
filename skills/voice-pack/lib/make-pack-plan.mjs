@@ -5,7 +5,7 @@
 //
 //   buildPlan(env, items, settings, materialOptions, { pinned, cardLine })   返回 plan（cardLine：给了试听句，合成多算一次）：
 //     { segments: { input, usable, withoutText, unused: { 原因: 段数 }, carried? },
-//         input 是新补的段数；usable 是能用的段数（有文本，或者环境能转写，或者是上一版带来的）；withoutText 是没有文本、要转写的段数；
+//         input 是新补的段数；usable 是能用的段数（没淘汰的；没有文字的也算，配音的环境自己识别）；withoutText 是没有文字的段数（要转写的先转写，转不出来的空着保留）；
 //         unused 是已经淘汰的段，按原因数；carried 是上一版带来的段数（发新版本才有）
 //       holdouts,         最多留出几条（发新版本时不少于上一版带来的留出录音：评测要把它们都重新合成一遍）
 //       capabilities,     { 能力名: 环境有没有 }
@@ -34,8 +34,8 @@ import { POINT_CHUNKS_MAX } from './point-measure.mjs';
 import { languageBeforeSpending } from './make-pack-tags.mjs';
 import { languageKey } from '../protocol/lib/manifest.mjs';
 
-/** 能用的段：筛片段没淘汰的，而且有文本、或者环境能转写、或者是上一版带来的（没有文本又转写不了的用不上）。buildPlan 和 lib/make-pack-assemble.mjs 的 assertFitsFormat 数的是同一份。 */
-export const usableItems = (env, items) => items.filter((item) => item.unused === undefined && (hasWords(item.text) || item.previous !== undefined || hasCapability(env, 'automatic-speech-recognition')));
+/** 能用的段：筛片段没淘汰的（没有文字的也能用：配音的环境自己识别，lib/make-pack-transcribe.mjs）。buildPlan 和 lib/make-pack-assemble.mjs 的 assertFitsFormat 数的是同一份。 */
+export const usableItems = (items) => items.filter((item) => item.unused === undefined);
 
 /**
  * 挑默认段最多问几次（见文件头「挑默认段」）：每种语言一次，pinned 的语言不问，只有一段的语言不问；不知道语言的段（要转写的）按最多算。
@@ -76,17 +76,19 @@ export function buildPlan(env, items, settings, materialOptions, { pinned = [], 
   const candidates = items.filter((item) => item.unused === undefined);
   const can = (capability) => hasCapability(env, capability);
   const textless = candidates.filter((item) => !hasWords(item.text) && item.previous === undefined);
-  const usable = usableItems(env, items);
+  const usable = usableItems(items);
+  // 有没有可能有文字：有文字的、上一版带来的、环境能转写的（转写以后可能有字）。留出录音、标提示标注、合成只对这些段估：没有文字又转写不了的，永远不会是留出录音，也不标注
+  const textPossible = (item) => hasWords(item.text) || item.previous !== undefined || can('automatic-speech-recognition');
   // 标提示标注：每段参考听一次。挑参考之前按能用的段里要标的数，不超过参考上限（见上面）
-  const annotating = Math.min(usable.filter(needsAnnotation).length, materialOptions?.maxReferences ?? DEFAULTS.maxReferences);
+  const annotating = Math.min(usable.filter((item) => textPossible(item) && needsAnnotation(item)).length, materialOptions?.maxReferences ?? DEFAULTS.maxReferences);
   // 发新版本：上一版的留出录音都带着，评测要把它们都重新合成一遍，所以最少是它们的条数
   const carriedHoldouts = candidates.filter((item) => item.previous === 'holdout').length;
   // 留出录音只从真录音里挑（挑素材的规则 2 只数真录音，见 lib/pack-material.mjs），所以估计也只数真录音
-  const holdouts = Math.max(plannedHoldouts(usable.filter((item) => item.synthetic !== true).length, materialOptions), carriedHoldouts);
+  const holdouts = Math.max(plannedHoldouts(usable.filter((item) => textPossible(item) && item.synthetic !== true).length, materialOptions), carriedHoldouts);
   const evaluating = settings.evaluate !== false && holdouts > 0;
   // 留出录音里能合成的（文字够字数下限的，见文件头；没有下限就是全部）：合成、盲听、相似度只对这几条做
   const minChars = settings.minChars ?? null;
-  const synthesizable = minChars === null ? holdouts : Math.min(holdouts, usable.filter((item) => !hasWords(item.text) || [...item.text].length >= minChars).length);
+  const synthesizable = minChars === null ? holdouts : Math.min(holdouts, usable.filter((item) => textPossible(item) && (!hasWords(item.text) || [...item.text].length >= minChars)).length);
   // 挑最典型的默认段：参考之间两两量（参考最多是能用的段数和参考上限里小的那个）
   const referenceCap = Math.min(usable.length, materialOptions?.maxReferences ?? DEFAULTS.maxReferences);
   const typicalPairs = can('speaker-verification') ? (referenceCap * (referenceCap - 1)) / 2 : 0;

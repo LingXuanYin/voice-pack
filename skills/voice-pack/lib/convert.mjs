@@ -72,7 +72,8 @@ export async function convertAudio(env, pack, audio, options = {}) {
   const pick = picks[0];
   const { segment, clip } = await pack.referenceClip(pick.segmentId);
   const offers = pack.enhancers(capability);
-  const call = { audio, ref_audio: clip, ref_text: refTextOf(segment) };
+  const refText = refTextOf(segment);
+  const call = { audio, ref_audio: clip, ...(refText === '' ? {} : { ref_text: refText }) }; // no transcript: no ref_text, the environment recognises the words itself
   if (offers.length > 0) call.enhancers = offers;
 
   await options.onPlan?.(pick, { capability });

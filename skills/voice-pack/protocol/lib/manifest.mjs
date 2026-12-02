@@ -33,7 +33,7 @@
 //     duplicate_runtime    基础部分的 runtimes 里，同一个运行时登记了两次。details: { pointer, runtime }
 //     holdout_is_reference 一个音频文件既当参考又当留出录音
 //     feature_unknown      脚本指向的功能不在 features 里
-//     text_blank           参考段的文本、提示标注（annotatedText）或音色基底标签（tag）、示例台词的某一条、试听句（cardLine.text）、设计来源里试听台词的某一项只有空白或看不见的字符（空串由 schema 的 minLength 管）。
+//     text_blank           参考段的文本（空串是「没有逐字稿」，允许，只有写了空白或看不见的字符才报）、提示标注（annotatedText）或音色基底标签（tag）、示例台词的某一条、试听句（cardLine.text）、设计来源里试听台词的某一项只有空白或看不见的字符（录音段之外的空串由 schema 的 minLength 管）。
 //                          details: { pointer, id }（参考段，id 是段的名字，pointer 指到 text、annotatedText 或 tag）或 { pointer }（示例台词，pointer 是 /sampleLines/<序号>；试听句，pointer 是 /cardLine/text；试听台词，pointer 是 /designSource/auditionLines/<序号>；序号从 0 起）
 //     truncated            问题太多，只列了前面的
 //     too_deep             写清单时嵌套深到调用栈放不下（serializeManifest、assertDraftManifest；描述是作者给的 JSON 文件，能嵌得很深）。只有这一个问题，没有 pointer
@@ -291,11 +291,12 @@ function semanticProblems(manifest) {
   scripts.forEach((s, i) => {
     if (s.feature !== undefined && !Object.prototype.hasOwnProperty.call(manifest.features, s.feature)) add('feature_unknown', `script ${JSON.stringify(s.entry)} points to feature ${JSON.stringify(s.feature)}, which is not in features`, { pointer: `/scripts/${i}/feature`, feature: s.feature });
   });
-  // 「至少有一段参考音频和对应的文本」（protocol/FORMAT.md「4.5 Semantic rules」第 10 条）：至少一段由 schema 的 minItems 管，文本不能是空串由 minLength 管，
-  // 这里补上 schema 表达不了的一半：文本不能只有空白和看不见的字符（空格、换行、零宽空格、控制字符……）。
+  // 「至少有一段参考音频和对应的文本」（protocol/FORMAT.md「4.5 Semantic rules」第 10 条）：至少一段由 schema 的 minItems 管。参考段的文本可以是空串（没有逐字稿，
+  // 配音的环境自己识别：schema 不再要 minLength）；有写的，这里补上 schema 表达不了的：文本不能只有空白和看不见的字符（空格、换行、零宽空格、控制字符……）。
+  // 老写法的段（legacy）照旧：空串由它的 schema（legacySegment 的 minLength）管，这里的判法也照旧。
   // 互相校验（mutual.mjs）不再查这一条，同一条规则只在这里报一次。
   segments.forEach((s, i) => {
-    if (BLANK_TEXT.test(s.text)) add('text_blank', `reference segment ${JSON.stringify(s.id)} has empty text (only whitespace or invisible characters): every reference audio needs its verbatim transcript`, { pointer: `/reference/segments/${i}/text`, id: s.id });
+    if (BLANK_TEXT.test(s.text) && (legacy || s.text !== '')) add('text_blank', `reference segment ${JSON.stringify(s.id)} has empty text (only whitespace or invisible characters): every reference audio needs its verbatim transcript`, { pointer: `/reference/segments/${i}/text`, id: s.id });
     if (legacy) return; // 老写法的段没有提示标注和音色基底标签（文件头）
     // 提示标注是可选的：写了就要有看得见的字（没有提示标注就不写这个键）
     if (typeof s.annotatedText === 'string' && BLANK_TEXT.test(s.annotatedText)) add('text_blank', `reference segment ${JSON.stringify(s.id)} has an empty cue annotation (only whitespace or invisible characters): without a cue annotation, leave annotatedText out`, { pointer: `/reference/segments/${i}/annotatedText`, id: s.id });

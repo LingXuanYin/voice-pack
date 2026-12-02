@@ -52,6 +52,7 @@ import { measurePoints, POINT_CONCURRENCY } from './point-measure.mjs';
 import { pool } from './capability-calls.mjs';
 import { MAX_ATTEMPTS } from './call-attempts.mjs';
 import { isLanguageTag } from './language-tag.mjs';
+import { hasWords } from './make-pack-transcribe.mjs';
 
 /** 这一段要不要调模型标提示标注：新补的录音（不是上一版带来的，没给台本，文字不是台本，没标 synthetic），素材又没给。合成段的标注由合成的一方写。 */
 export const needsAnnotation = (item) => item.previous === undefined && item.annotatedText === undefined && item.scriptText === undefined && item.textSource !== 'script' && item.synthetic !== true;
@@ -61,6 +62,7 @@ export async function annotateReferences(env, items, referenceIds, { concurrency
   const byId = new Map(items.map((item) => [item.id, item]));
   const references = referenceIds.map((id) => byId.get(id)).filter((item) => item.previous === undefined);
   for (const item of references) {
+    if (!hasWords(item.text)) { item.annotation = { status: 'no_text' }; continue; } // 没有文字（转写不出来，lib/make-pack-transcribe.mjs）：没有逐字稿可标，不听、不量
     if (needsAnnotation(item)) continue;
     item.annotation = item.annotatedText === undefined
       ? { status: 'no_cues', source: item.textSource === 'script' || item.scriptText !== undefined ? 'script' : 'synthetic' }
@@ -68,7 +70,7 @@ export async function annotateReferences(env, items, referenceIds, { concurrency
   }
   const given = references.filter((item) => item.annotatedText !== undefined).length;
   const fromScript = references.filter((item) => item.annotationSource === 'script').length;
-  const todo = references.filter(needsAnnotation);
+  const todo = references.filter((item) => needsAnnotation(item) && hasWords(item.text));
   if (todo.length === 0) return { status: 'not_needed', given, fromScript };
   if (!hasCapability(env, 'audio-text-to-text')) {
     for (const item of todo) item.annotation = { status: 'skipped', reason: 'capability_missing' };

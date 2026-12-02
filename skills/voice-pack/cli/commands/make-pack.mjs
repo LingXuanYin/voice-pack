@@ -14,7 +14,7 @@
 //
 // 素材（片段列表）：
 //   目录：里面的每个音频文件是一段（带视频轨的 .mp4、.m4v、.mov、.mkv 也算，见下面「带视频轨的文件」）。同名的 <名字>.json 记这一段的 { id?, text?, annotatedText?, language?, tag?, source?, externalUrl?, synthetic?, sentence?, trim? }（字段的意思见 lib/make-pack.mjs 文件头「输入」）；
-//     没有 .json 但有同名的 <名字>.txt，里面的文字就是这段的逐字文本。两样都没有就是「没有文本」（环境有转写就转写，没有这一段用不上）。
+//     没有 .json 但有同名的 <名字>.txt，里面的文字就是这段的逐字文本。两样都没有就是「没有文本」：环境有转写就转写，转不出来或者没有转写能力，这一段空着保留、照常用（配音的环境自己识别）。
 //     段名：.json 里写了 id 就用它，没写就用文件名（小写字母、数字、连字符、下划线；别的字符换成连字符，换不出合格的名字就让库按次序起 seg-001……）。按文件名排序。
 //   素材.json：{ "segments": [ { "id"?, "audio": "audio/a.wav", "text"?, "scriptText"?, "annotatedText"?, "language"?, "tag"?, "source"?, "externalUrl"?, "synthetic"?, "sentence"?, "trim"? } ] }（也可以直接是这个数组）；audio 是路径，相对这个 JSON 所在的目录。
 //   language 是这段的语言，tag 是这段的音色基底标签（「平常」「愤怒」「少年」……，只用来在几段参考之间切换），和清单同名。
@@ -50,8 +50,7 @@
 //     说明之前先查只看输入就查得出的错（素材的段名、--retag、--drop、版本号、--setups 的 referenceTag、--card-line 配不配得成一个请求、清单的规矩、
 //     要切出来的段名、素材里的句子和要切出来的句子标得一不一样（synthetic、annotatedText，lib/make-pack-input.mjs「句子」）……，lib/make-pack-precheck.mjs）：
 //     查出来就报，分离和 VAD 一次都不调。
-//     环境没有 automatic-speech-recognition 时，切出来的段都没有逐字文本，用不上（这两个选项不收逐字稿）：素材里也没有一段带着逐字文本、又不是发新版本，就做不出包，
-//     这时不调分离和 VAD（和 --dry-run 一样按能量切），在花钱之前报 make_pack_no_material（lib/make-pack.mjs 文件头「抛出的错误」），--dry-run 报的一样。
+//     环境没有 automatic-speech-recognition 时，切出来的段都没有逐字文本，照常用（空着保留，配音的环境自己识别）：长录音照常切段、照常分离和 VAD，和有转写的环境一样。
 //     命令自己在报告的 notes 里加的说明（[{ code, message, details }]，没有要说的数就是空对象；切段留下的说明见 lib/long-recording.mjs 的文件头，调响度留下的见 lib/make-pack-loudness.mjs 的文件头，
 //     录音的底噪 recording_noisy 见 lib/recording-noise.mjs 的文件头：文字输出时花钱之前也写到标准错误，--json 不写）：
 //       dry_run_energy_cut      --dry-run 没调分离和 VAD，段数是按能量切的结果，真做时有 VAD 就用它。details: {}
@@ -167,7 +166,7 @@ import { sha256Hex } from '../../protocol/lib/hash.mjs';
 import { buildShareFile } from '../../protocol/lib/share.mjs';
 import { makePack } from '../../lib/make-pack.mjs';
 import { precheckInput } from '../../lib/make-pack-precheck.mjs';
-import { hasWords } from '../../lib/make-pack-transcribe.mjs';
+
 import { scriptIsText } from '../../lib/make-pack-input.mjs';
 import { languageBeforeSpending } from '../../lib/make-pack-tags.mjs';
 import { spokenWords } from '../../protocol/lib/spoken-words.mjs';
@@ -458,10 +457,10 @@ const callNote = (capability, plan, cardLine) => (capability === 'voice-cloning'
 
 /**
  * 没给 --language，又有要转写的片段：转写不报语言时（automatic-speech-recognition 返回里的 language 可以没有），拉丁字母的文字（英文、法文……）认不出是哪种语言，
- * 这些段付完转写费才发现用不上（language_unknown）；中文、日文这类非拉丁字母的文字从文字本身就认得出，不受影响。只是提醒，不挡运行。
+ * 这些段的语言认不出（拉丁字母），要用整个包的语言补（3.6.0 起），整个包都认不出才用不上（language_unknown）；中文、日文这类非拉丁字母的文字从文字本身就认得出，不受影响。只是提醒，不挡运行。
  * 规则的正本是 lib/make-pack-tags.mjs 的文件头「语言」和 references/make-pack.md 的「Segment tags」；没有要提醒的返回 null。
  * 数的是「没有文本、也没有自己的 language」的片段（台本念出来的段不转写，不数），和规划里要转写的段数取小的那个（环境没有转写时，规划里要转写的段数是 0，所以不会提醒）。
- * 台本念出来的段（scriptIsText）另数：不转写，语言只能从台本的字认，拉丁字母的认不出，一定用不上（language_unknown），也提醒。
+ * 台本念出来的段（scriptIsText）另数：不转写，语言只能从台本的字认，拉丁字母的认不出，要用整个包的语言补，也提醒。
  */
 function languageNote({ plan, segments, language }) {
   if (language !== undefined) return null;
@@ -469,8 +468,8 @@ function languageNote({ plan, segments, language }) {
   const count = Math.min(plan.calls['automatic-speech-recognition'], unlabelled);
   const scripted = segments.filter((segment) => !segment.language && scriptIsText(segment) && languageBeforeSpending({ text: spokenWords(segment.scriptText) }) === null).length;
   const notes = [];
-  if (count > 0) notes.push(`--language was not given, and ${count} ${count === 1 ? 'segment has' : 'segments have'} to be transcribed before the language is known: when the transcription does not report a language, text in Latin script (English, French, ...) cannot be told apart by language, so after the transcription is paid for all of these segments would be unusable because of language_unknown (text in non-Latin scripts such as Chinese and Japanese is not affected). Add --language <language tag>, for example en (references/make-pack.md「Segment tags」)`);
-  if (scripted > 0) notes.push(`--language was not given, and ${scripted} ${scripted === 1 ? 'segment dubbed from its script has' : 'segments dubbed from their scripts have'} words whose language cannot be told (Latin script): such a segment is not transcribed, so it would be unusable because of language_unknown. Add --language <language tag>, for example en, or the segment's own language (references/make-pack.md「Segment tags」)`);
+  if (count > 0) notes.push(`--language was not given, and ${count} ${count === 1 ? 'segment has' : 'segments have'} to be transcribed before the language is known: when the transcription does not report a language, text in Latin script (English, French, ...) cannot be told apart by language, so these segments take the language of the rest of the pack (its most common language); only if no segment in the pack has a language would they be unusable (language_unknown). Text in non-Latin scripts such as Chinese and Japanese is not affected. Add --language <language tag>, for example en (references/make-pack.md「Segment tags」)`);
+  if (scripted > 0) notes.push(`--language was not given, and ${scripted} ${scripted === 1 ? 'segment dubbed from its script has' : 'segments dubbed from their scripts have'} words whose language cannot be told (Latin script): such a segment is not transcribed, so its language is taken from the rest of the pack; only if no segment in the pack has a language would it be unusable (language_unknown). Add --language <language tag>, for example en, or the segment's own language (references/make-pack.md「Segment tags」)`);
   return notes.length === 0 ? null : notes.join('\n');
 }
 
@@ -514,7 +513,7 @@ const cardLineNote = (plan, cardLine) => (cloningNote(plan, cardLine).work === '
 function costNote({ billing, plan, saveEvaluation, language, cardLine, money, ffmpeg }) {
   const lines = [`${billing}; below is how many times each capability is called at most (the actual number may be lower):`];
   for (const [capability, count] of Object.entries(plan.calls)) {
-    lines.push(plan.capabilities[capability] ? `  ${callNote(capability, plan, cardLine)}: ${count} ${count === 1 ? 'call' : 'calls'} (${capability})` : `  ${callNote(capability, plan, cardLine)}: this environment does not have ${capability}, so this step ${capability === 'automatic-speech-recognition' ? 'is skipped and segments without text cannot be used' : `reports "${UNMEASURABLE_LABEL}" or is skipped`}`);
+    lines.push(plan.capabilities[capability] ? `  ${callNote(capability, plan, cardLine)}: ${count} ${count === 1 ? 'call' : 'calls'} (${capability})` : `  ${callNote(capability, plan, cardLine)}: this environment does not have ${capability}, so this step ${capability === 'automatic-speech-recognition' ? 'is skipped, and segments without text are kept without text (the dubbing environment recognizes them itself)' : `reports "${UNMEASURABLE_LABEL}" or is skipped`}`);
   }
   const card = cardLineNote(plan, cardLine);
   if (card !== null) lines.push(`  ${card}`);
@@ -527,19 +526,15 @@ function costNote({ billing, plan, saveEvaluation, language, cardLine, money, ff
 }
 
 const UNUSED_NOTE = {
-  no_text: 'no verbatim transcript',
   duplicate_audio: 'the same audio as another segment',
   audio_unrecognized: 'the audio format is not recognized',
   audio_undecodable: 'cannot be decoded',
   language_unknown: 'the language could not be identified',
-  transcription_failed: 'transcription had a temporary error',
-  transcription_blocked: 'transcription was blocked by the provider (content filter)',
   over_limit: 'too many references, over the limit',
   trim_out_of_range: 'the start is beyond the end of the recording',
 };
 function unusedNote(segment) {
-  const tried = (segment.reason === 'transcription_failed' || segment.reason === 'transcription_blocked') && Number.isInteger(segment.details?.attempts) ? `, tried ${segment.details.attempts} time(s)` : '';
-  const base = `${UNUSED_NOTE[segment.reason] ?? segment.reason}${tried}`;
+  const base = UNUSED_NOTE[segment.reason] ?? segment.reason;
   const codes = segment.details?.codes?.length > 0 ? `: ${segment.details.codes.join(', ')}` : '';
   const same = segment.details?.sameAs === undefined ? '' : `: same as ${segment.details.sameAs}`;
   const said = typeof segment.details?.message === 'string' ? `: ${segment.details.message}` : ''; // 解不开的：解码程序说的话，全文
@@ -609,6 +604,7 @@ function annotationNote(annotation) {
   if (annotation.status === 'annotated') return ` cue annotation: ${annotation.cues} ${annotation.cues === 1 ? 'cue' : 'cues'}${annotation.droppedCues === undefined ? '' : ` (${annotation.droppedCues} dropped)`}`;
   if (annotation.status === 'given') return annotation.source === 'script' ? ' cue annotation: taken from the script' : ' cue annotation: given in the material';
   if (annotation.status === 'no_cues') return ' cue annotation: no cues (no change in the way of speaking)';
+  if (annotation.status === 'no_text') return ' cue annotation: none (no transcript)';
   const why = annotation.status === 'not_heard' ? 'not_heard' : annotation.reason; // 作废的原因，或者 capability_missing
   return ` cue annotation: not annotated (${NOT_ANNOTATED_WHY[why] ?? why})`;
 }
@@ -616,8 +612,8 @@ function annotationNote(annotation) {
 function describeSteps(steps) {
   const lines = [];
   const transcription = steps.transcription;
-  if (transcription?.status === 'skipped') lines.push(`Transcription: not done, the environment does not have ${transcription.capability}, ${transcription.segments} segment(s) without text cannot be used`);
-  else if (transcription?.status === 'done') lines.push(`Transcription: ${transcription.transcribed} segment(s) given text${transcription.retried > 0 ? ` (${transcription.blocked > 0 ? 'temporary errors or blocked' : 'temporary errors'}, ${transcription.retried} extra transcription call(s) made automatically)` : ''}${transcription.failed > 0 ? `; ${transcription.failed} segment(s) had a temporary service error and still failed to transcribe after ${MAX_ATTEMPTS} attempts (unusable)` : ''}${transcription.blocked > 0 ? `; ${transcription.blocked} segment(s) blocked by the provider (content filter, unusable)` : ''}`);
+  if (transcription?.status === 'skipped') lines.push(`Transcription: not done, the environment does not have ${transcription.capability}; ${transcription.segments} segment(s) without text are kept without text, and the dubbing environment recognizes them itself`);
+  else if (transcription?.status === 'done') lines.push(`Transcription: ${transcription.transcribed} segment(s) given text${transcription.retried > 0 ? ` (${transcription.blocked > 0 ? 'temporary errors or blocked' : 'temporary errors'}, ${transcription.retried} extra transcription call(s) made automatically)` : ''}${transcription.failed > 0 ? `; ${transcription.failed} segment(s) had a temporary service error and still failed to transcribe after ${MAX_ATTEMPTS} attempts (kept without text, used as they are)` : ''}${transcription.blocked > 0 ? `; ${transcription.blocked} segment(s) blocked by the provider (content filter, kept without text)` : ''}${transcription.empty > 0 ? `; ${transcription.empty} segment(s) transcribed to nothing (kept without text)` : ''}`);
   lines.push(...describeAnnotation(steps.annotation));
   const loudness = steps.loudness;
   if (loudness?.status === 'skipped') lines.push('Loudness adjustment: not done (--no-loudness), the audio is put into the pack as it is');
@@ -933,13 +929,9 @@ export async function run(args, ctx) {
   const maxPauseInRequestMs = maxPauseInRequestMsOf(adapters);
   const limits = { ...(minChars === undefined ? {} : { minChars }), ...(maxChars === undefined ? {} : { maxChars }), ...(maxPauseInRequestMs === undefined ? {} : { maxPauseInRequestMs }) };
 
-  // 长录音和试听要先切段：环境没有转写时，切出来的段都没有逐字文本（切段不转写，--recording、--audition 也不收逐字稿），一段都用不上；素材里也没有一段带着逐字文本、又不是发新版本：
-  // 做不出包已经定了。这时不调花钱的分离和 VAD，和 --dry-run 一样按能量切（不调能力），makePack 在规划之后、花钱之前报 make_pack_no_material，details 和 --dry-run 的一样
-  const nothingUsable = recordings.length > 0 && options.previous === undefined && !hasCapability(env, 'automatic-speech-recognition')
-    && material.segments.every((segment) => (typeof segment.text !== 'string' || !hasWords(segment.text)) && typeof segment.annotatedText !== 'string' && !scriptIsText(segment)); // 只给了提示标注的段，逐字文本就是它去掉提示的那句；给了台本念出来有字的段，文字就是台本
   // 要调花钱的分离、VAD 切段：只看输入就查得出的错（--retag、--setups 的 referenceTag、--card-line、版本号……）先查，查出来一次能力都不调（lib/make-pack-precheck.mjs）。
   // 要切出来的段也交代给它：段名的前缀，和有没有长录音要切成句子（句子不标 synthetic、没有 annotatedText，和素材里的句子一起查）
-  if (recordings.length > 0 && !dryRun && !nothingUsable) {
+  if (recordings.length > 0 && !dryRun) {
     const upcoming = { idPrefixes: recordings.map((recording) => recording.idPrefix), sentences: recordings.some((recording) => recording.kind === 'recording') };
     await precheckInput(env, { ...input, segments: material.segments }, { ...limits, ...(options['text-language'] === undefined ? {} : { textLanguage: options['text-language'] }), upcoming });
   }
@@ -960,11 +952,11 @@ export async function run(args, ctx) {
   const separate = options['no-separate'] !== true;
   let cut = [];
   if (recordings.length > 0) {
-    if (!dryRun && !ctx.json && !nothingUsable) {
+    if (!dryRun && !ctx.json) {
       const note = cutCostNote({ env, recordings, separate });
       if (note !== null) ctx.stderr(note);
     }
-    cut = await cutRecordings(env, recordings, { separate, dryRun: dryRun || nothingUsable });
+    cut = await cutRecordings(env, recordings, { separate, dryRun });
   }
   const notes = [...(material.notes ?? []), ...cutNotes(cut, { dryRun })];
   const segments = [...material.segments, ...cut.flatMap((entry) => entry.segments)];

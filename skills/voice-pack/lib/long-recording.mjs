@@ -47,10 +47,10 @@
 //              就停下来，让事件循环转一圈（页面能画、能响应），再接着编。编出来的字节和一口气编完的一样，次序也一样。
 //   4 转写     每段最多转写 3 次（规则只在 lib/call-attempts.mjs 写一份：暂时出错就等 5 秒、15 秒再来，次数按上限写进「确认费用」，见那个文件的文件头）。
 //              3 次都暂时出错（details.transient）的段记下来，没有 text，别的段照做；
-//              被服务商拦下的段丢掉：不在返回的 segments 里，report.segments 和 notes 写明是哪段、为什么，别的段照做（和做包的转写一样，lib/make-pack-transcribe.mjs 的 transcription_blocked）。
+//              转写不出文字的段（被服务商拦下的也一样）空着保留：没有 text，照常在返回的 segments 里，report.segments 和 notes 写明是哪段、为什么，别的段照做（和做包的转写一样，lib/make-pack-transcribe.mjs 的 transcription_blocked）。
 //              认法（lib/capability-calls.mjs 的 isProviderBlocked，写法见 vocab/capability-signatures.md 的转写一节）有两种：能力抛 provider_blocked 这个码的不重试（同一段再问多半还被拦）；
 //              照暂时出错报、details.problem 是 provider_blocked 的照暂时出错再试，试满 3 次、最后一次的错还是这样，才算被拦下（最后一次只是暂时出错的，照上一条记下来）；
-//              别的错（401、返回的形状不对……）停下来：不再开始新的段，等在做的做完，错误原样往上抛。
+//              调用方中止、凭据被拒（401）、环境认不了这种语言停下来：不再开始新的段，等在做的做完，错误原样往上抛；别的错（返回的形状不对……）这一段空着保留。
 //              转写收什么格式由适配器自己负责（vocab/capability-signatures.md）：有的只收 16 kHz 单声道 16 位的 WAV，录音本身是 16 kHz 就直接送，
 //              别的采样率由适配器用环境的 ffmpeg 转，环境没有 ffmpeg，转写会抛 runtime_missing（点名 ffmpeg）。
 //
@@ -89,7 +89,7 @@
 //                transcription_skipped  没转写（环境没有这项能力，或者调用方不要），片段没有文本。details: { reason: 'capability_missing' | 'disabled' }，同 report.transcription.reason
 //                transcription_failed   有几段转写暂时出错，没有文本。details: { ids }，ids 是这几段的名字，全部（message 里只点前 10 个）
 //                transcription_empty    有几段转写出来是空的（静音、音乐、听不清），没有文本。details: { ids }，同上
-//                transcription_blocked  有几段转写被服务商拦下了（内容过滤），这几段丢掉了，不在 segments 里。details: { ids }，同上
+//                transcription_blocked  有几段转写被服务商拦下了（内容过滤），这几段空着保留（没有 text，照常在 segments 里）。details: { ids }，同上
 //   report     { recording, separation, cutting, transcription, segments }，给人看的细节：
 //                recording      { name, durationSec, sampleRate, channels, decoder }，交进来的那段录音
 //                separation     { status: 'done', model? } 或 { status: 'skipped', reason: 'capability_missing' | 'disabled' }
@@ -123,7 +123,7 @@ import { DEFAULTS as SPLIT_DEFAULTS, segmentSpeechRegions, splitBySilence } from
 import { REFERENCE_THRESHOLDS } from '../tools/audio-quality.mjs';
 import { normalizeLanguage } from './line-hints.mjs';
 import { MAX_LANGUAGE_TAG } from './language-tag.mjs';
-import { summarizeError, badResult, pool, isProviderBlocked } from './capability-calls.mjs';
+import { summarizeError, badResult, pool, isProviderBlocked, keepsThrowing } from './capability-calls.mjs';
 import { callWithRetries, extraAttempts } from './call-attempts.mjs';
 import { YIELD_AFTER_MS, nowMs, turnEventLoop } from './event-loop.mjs';
 
@@ -272,19 +272,24 @@ async function transcribeAll(env, items, { concurrency, language, wait }) {
         return recognize({ audio: item.audio, ...(language === undefined ? {} : { language }) });
       }, { wait });
     } catch (error) {
-      if (!isVoicePackError(error, 'provider_blocked')) throw error;
-      outcome = { error, attempts: calls }; // 被服务商拦下（provider_blocked 这个码）：不再问，下面按被拦下记
+      if (keepsThrowing(error) || isVoicePackError(error, 'capability_input_invalid')) throw error; // 调用方中止、凭据被拒、环境认不了这种语言：整次停下
+      outcome = { error, attempts: calls }; // 别的不可重试的错、被服务商拦下（provider_blocked 这个码）：这一段空着保留，不再问，下面照记下
     }
     retried += outcome.attempts - 1;
     if ('error' in outcome) {
-      // 被拦下的（provider_blocked 这个码，或者问满了次数、最后一次照暂时出错报的是被拦下）记成 blocked，之后丢掉；别的记成 failed（见文件头流程第 4 步）
+      // 被拦下的（provider_blocked 这个码，或者问满了次数、最后一次照暂时出错报的是被拦下）记成 blocked，空着保留；别的记成 failed（见文件头流程第 4 步）
       item.transcription = isProviderBlocked(outcome.error) ? 'blocked' : 'failed';
       item.error = summarizeError(outcome.error);
       item.attempts = outcome.attempts;
       return;
     }
     const { result } = outcome;
-    if (!isPlainObject(result) || typeof result.text !== 'string') throw badResult('automatic-speech-recognition', 'text_missing', 'must return { text: string, language?: string, model?: string }');
+    if (!isPlainObject(result) || typeof result.text !== 'string') {
+      item.transcription = 'failed'; // 返回的形状不对：这一段空着保留，同 make-pack 的转写
+      item.error = summarizeError(badResult('automatic-speech-recognition', 'text_missing', 'must return { text: string, language?: string, model?: string }'));
+      item.attempts = calls;
+      return;
+    }
     if (typeof result.model === 'string') models.add(result.model);
     const text = result.text.trim();
     if (text === '') {
@@ -318,15 +323,15 @@ function cuttingNotes({ method, cut, items, shortestSeconds }) {
 function transcriptionNotes(step, items) {
   const notes = [];
   if (step.status === 'skipped') {
-    notes.push({ code: 'transcription_skipped', message: step.reason === 'disabled' ? 'Not transcribed this time (the caller did not want it), so the segments have no text' : 'The environment has no transcription capability (automatic-speech-recognition), so the segments have no text; add the text so they can serve as references', details: { reason: step.reason } });
+    notes.push({ code: 'transcription_skipped', message: step.reason === 'disabled' ? 'Not transcribed this time (the caller did not want it), so the segments have no text' : 'The environment has no transcription capability (automatic-speech-recognition), so the segments have no text: they are used as they are, and the dubbing environment recognizes them itself', details: { reason: step.reason } });
     return notes;
   }
   const failed = items.filter((item) => item.transcription === 'failed');
   const empty = items.filter((item) => item.transcription === 'empty');
   const blocked = items.filter((item) => item.transcription === 'blocked');
-  if (failed.length > 0) notes.push({ code: 'transcription_failed', message: `${failed.length} ${failed.length === 1 ? 'segment' : 'segments'}: temporary transcription error (service temporarily unavailable), no text for ${failed.length === 1 ? 'it' : 'them'}: ${idsText(failed)}`, details: { ids: failed.map((item) => item.id) } });
+  if (failed.length > 0) notes.push({ code: 'transcription_failed', message: `${failed.length} ${failed.length === 1 ? 'segment' : 'segments'}: transcription failed (a temporary service error that did not clear after the retries, or an error a retry would not fix), kept without text for ${failed.length === 1 ? 'it' : 'them'}: ${idsText(failed)}`, details: { ids: failed.map((item) => item.id) } });
   if (empty.length > 0) notes.push({ code: 'transcription_empty', message: `${empty.length} ${empty.length === 1 ? 'segment' : 'segments'}: transcription produced no text (silence, music or inaudible): ${idsText(empty)}`, details: { ids: empty.map((item) => item.id) } });
-  if (blocked.length > 0) notes.push({ code: 'transcription_blocked', message: `${blocked.length} ${blocked.length === 1 ? 'segment' : 'segments'}: transcription blocked by the provider (content filter), dropped: ${idsText(blocked)}`, details: { ids: blocked.map((item) => item.id) } });
+  if (blocked.length > 0) notes.push({ code: 'transcription_blocked', message: `${blocked.length} ${blocked.length === 1 ? 'segment' : 'segments'}: transcription blocked by the provider (content filter), kept without text: ${idsText(blocked)}`, details: { ids: blocked.map((item) => item.id) } });
   return notes;
 }
 
@@ -500,8 +505,8 @@ export async function prepareLongRecording(env, recording, options = {}) {
     const language = settings.language ?? item.language ?? null;
     return language === null ? {} : { language };
   };
-  // 转写被服务商拦下的段丢掉（流程第 4 步）：report.segments 和 notes 里照写
-  const segments = items.filter((item) => item.transcription !== 'blocked').map((item) => ({
+  // 转写不出文字的段（出错、被拦下、转出来是空的）空着保留（流程第 4 步）：没有 text，照常在 segments 里；report.segments 和 notes 里照写
+  const segments = items.map((item) => ({
     id: item.id,
     audio: item.audio,
     ...(item.text === undefined ? {} : { text: item.text }),

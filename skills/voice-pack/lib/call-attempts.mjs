@@ -7,7 +7,7 @@
 //   - 每段最多试 MAX_ATTEMPTS（3）次。暂时出错（details.transient，lib/capability-calls.mjs 的 isServiceError）和调用方听设计试听时
 //     「转写里整句找不到」（在调用方里判断）都从这 3 次里出，不是各 3 次。
 //   - 暂时出错就再来：第 2 次之前等 RETRY_DELAYS_MS[0]（5 秒），第 3 次之前等 RETRY_DELAYS_MS[1]（15 秒）；最后一次失败以后不再等。
-//     3 次都暂时出错：转写的这一段没转成，做包把它记成 transcription_failed，用不上，页面照实说「稍后再做一次」（最后一次的错是照暂时出错报的被拦下的除外：记成 transcription_blocked，见下一条）；挑默认段、标提示标注的那一次没听成，记成 not_heard，照实说；
+//     3 次都暂时出错：转写的这一段没转成，做包把这一段空着保留（记成 transcription_failed）（最后一次的错是照暂时出错报的被拦下的除外：记成 transcription_blocked，见下一条）；挑默认段、标提示标注的那一次没听成，记成 not_heard，照实说；
 //     试合成的这一条合成不出来，记在 trial.failed 里，不进评测，照实说。
 //   - 别的错（401、被服务商拦下 provider_blocked、参数错、认不了的语言、返回的形状不对、这一句的文字被拒 textRejected）不重试，原样往上抛：重来也没用。
 //     provider_blocked 说的是不带 transient 的（听音频的能力被拦都是这样）；转写被拦、适配器照暂时出错报的（标了 transient，details.problem 是 provider_blocked；

@@ -6,7 +6,7 @@
 //
 //   assertDefaultsUsable(items, defaultSegments, materialOptions)     作者点名的默认段这次当不了，在花钱之前就报：已经被淘汰了；是新补的、上一版的参考加上新补的点名的放不进参考上限；
 //                                                                     两段点名的是同一种语言（花钱之前就知道语言的段才查得出，lib/make-pack-tags.mjs 的 languageBeforeSpending）
-//   assertSomeUsable(env, items)                                      花钱之前就看得出一段能用的都没有（筛片段淘汰了，或者没有逐字文本、环境又不能转写）：报 make_pack_no_material，dryRun 也报
+//   assertSomeUsable(items)                                           花钱之前就看得出一段能用的都没有（筛片段淘汰了）：报 make_pack_no_material，dryRun 也报
 //   pickMaterial(env, items, { previous, version, materialOptions, referencedTags?, maxErrorRate?, wait? })
 //                                                                     挑（异步：环境有能听音频的模型、说话人相似度时要问、要量）。返回 { chosen, roleOf }：chosen 是 chooseMaterial 的结果
 //                                                                     （references、holdouts、unused、defaultSegment、defaultRule、defaultLanguage、languageDefaults，规则见 lib/pack-material.mjs 的规则 5）；
@@ -54,40 +54,32 @@ import { DEFAULTS, chooseMaterial, defaultCandidatesOf } from './pack-material.m
 import { invalid } from './make-pack-input.mjs';
 import { languageBeforeSpending, groupTagOf } from './make-pack-tags.mjs';
 import { languageKey, segmentLanguage } from '../protocol/lib/manifest.mjs';
-import { usableItems } from './make-pack-plan.mjs';
+import { hasWords } from './make-pack-transcribe.mjs';
 
-const ASR = 'automatic-speech-recognition';
+
 
 /**
- * 没有一段能用、做不出包（make_pack_no_material）。unused 是每种原因的段数（{ no_text: 2, duplicate_audio: 1 }）。
- * missingCapability 是因为环境缺它才有段用不上的那项能力：有段没有逐字文本、环境又没有 automatic-speech-recognition 转写。这时说明里写怎么办；没有就不给这个键。
+ * 没有一段能用、做不出包（make_pack_no_material）。unused 是每种原因的段数（{ duplicate_audio: 1, audio_undecodable: 2 }）。
  * missingRuntime 同理，是环境缺的运行时：有段不是包能放的格式（带视频轨的文件、别的格式），环境没有 ffmpeg 取音轨（lib/make-pack-take-audio.mjs）。
  */
-function noMaterial(unused, missingCapability, missingRuntime) {
+function noMaterial(unused, missingRuntime) {
   const counts = Object.entries(unused).map(([reason, count]) => `${reason} ${count} ${count === 1 ? 'segment' : 'segments'}`).join(', ');
-  const remedy = missingCapability === undefined
-    ? ''
-    : `. Transcription is needed for the ${unused.no_text} ${unused.no_text === 1 ? 'segment' : 'segments'} without a verbatim transcript, but this environment has no ${missingCapability}: connect an adapter that has ${missingCapability}, or give each segment a verbatim transcript`;
+
   const track = missingRuntime === undefined ? '' : `. Some segments are not in a format a pack can hold (files with a video track, other formats), and this environment has no ${missingRuntime} to extract the audio track: install ${missingRuntime}, or convert them to wav, mp3, flac, ogg or m4a first`;
-  return new VoicePackError('make_pack_no_material', `No segment is usable, so no pack can be made: ${counts}${remedy}${track}`, { details: { unused, ...(missingCapability === undefined ? {} : { missingCapability }), ...(missingRuntime === undefined ? {} : { missingRuntime }) } });
+  return new VoicePackError('make_pack_no_material', `No segment is usable, so no pack can be made: ${counts}${track}`, { details: { unused, ...(missingRuntime === undefined ? {} : { missingRuntime }) } });
 }
 
 /**
  * 花钱之前（规划之后）就看得出一段能用的都没有：能用的段（lib/make-pack-plan.mjs 的 usableItems，规划里数的是同一份）是 0。
- * 这时每一段要么筛片段淘汰了（原因照它的），要么没有逐字文本、环境又不能转写（记成 no_text，details.missingCapability 是 automatic-speech-recognition）。
+ * 这时每一段都是筛片段淘汰了的（原因照它的）。
  * dryRun 也报，一次能力都不调；还有能用的段就什么都不做。转写以后才知道用不上的（转写不出文本、认不出语言），还是 pickMaterial 报。
  */
-export function assertSomeUsable(env, items) {
-  if (usableItems(env, items).length > 0) return;
+export function assertSomeUsable(items) {
+  if (items.some((item) => item.unused === undefined)) return;
   const unused = {};
-  let textless = 0;
-  for (const item of items) {
-    if (item.unused === undefined) textless += 1;
-    const reason = item.unused?.reason ?? 'no_text';
-    unused[reason] = (unused[reason] ?? 0) + 1;
-  }
+  for (const item of items) unused[item.unused.reason] = (unused[item.unused.reason] ?? 0) + 1;
   const runtime = items.find((item) => item.unused?.details?.runtime !== undefined)?.unused.details.runtime; // 取不出音轨：环境缺的运行时（lib/make-pack-take-audio.mjs）
-  throw noMaterial(unused, textless > 0 ? ASR : undefined, runtime);
+  throw noMaterial(unused, runtime);
 }
 
 /**
@@ -251,7 +243,9 @@ export async function pickMaterial(env, items, { previous, version, materialOpti
     const picked = [];
     if (hasCapability(env, 'audio-text-to-text')) {
       for (const group of groups) {
-        const asked = group.candidates.slice(0, MAX_PICK_CANDIDATES).map((candidate) => candidate.id);
+        // 没有文字的段不交给模型听（收音校验要拿文字比，没有文字比不出来）；剩下不到两段，这一种语言就不问（pickByListening 要两段以上），照第 2、3 条挑
+        const asked = group.candidates.filter((candidate) => hasWords(byId.get(candidate.id).text)).slice(0, MAX_PICK_CANDIDATES).map((candidate) => candidate.id);
+        if (asked.length < 2) continue;
         const { status, ...outcome } = await askListener(env, asked, byId, { maxErrorRate, wait });
         if (status === 'picked') {
           picked.push(asked[outcome.index]);

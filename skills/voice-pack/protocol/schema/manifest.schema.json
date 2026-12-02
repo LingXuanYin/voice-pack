@@ -210,7 +210,7 @@
     },
 
     "referenceSet": {
-      "description": "Reference set: several segments of original voice, each with a verbatim transcript, a language and one reference tag. defaultSegment is the default segment of the main language (its language is the pack's main language); languageDefaults are the default segments of the other languages (segment ids, at most one segment per language, optional).",
+      "description": "Reference set: several segments of original voice, each with a verbatim transcript (empty when the words are not known: whoever dubs with it recognises them), a language and one reference tag. defaultSegment is the default segment of the main language (its language is the pack's main language); languageDefaults are the default segments of the other languages (segment ids, at most one segment per language, optional).",
       "type": "object",
       "required": ["defaultSegment", "segments"],
       "properties": {
@@ -221,13 +221,13 @@
     },
 
     "segment": {
-      "description": "One reference segment: an audio file, a verbatim transcript, a cue annotation (optional), a language, a reference tag. tag is used only to switch between the reference segments of one pack (names must be unique within one language, for the semantic rule see FORMAT.md「4.5 Semantic rules」); it is free text, Chinese or English both work.",
+      "description": "One reference segment: an audio file, a verbatim transcript (the empty string when none is known: the environment that dubs with it then transcribes the recording itself), a cue annotation (optional), a language, a reference tag. tag is used only to switch between the reference segments of one pack (names must be unique within one language, for the semantic rule see FORMAT.md「4.5 Semantic rules」); it is free text, Chinese or English both work.",
       "type": "object",
       "required": ["id", "audio", "text", "language", "tag"],
       "properties": {
         "id": { "$ref": "#/$defs/slug" },
         "audio": { "$ref": "#/$defs/packPath" },
-        "text": { "type": "string", "minLength": 1, "maxLength": 2000 },
+        "text": { "type": "string", "maxLength": 2000 },
         "annotatedText": { "$ref": "#/$defs/annotatedText" },
         "language": { "$ref": "#/$defs/languageTag" },
         "tag": { "$ref": "#/$defs/referenceTag" },

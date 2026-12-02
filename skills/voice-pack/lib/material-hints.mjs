@@ -86,9 +86,6 @@ export const THRESHOLDS = Object.freeze({
 
 /** 没用上的原因的说明：怎么补。没列的原因给一句通用的。 */
 const UNUSED_ADVICE = Object.freeze({
-  no_text: 'no text, so not used: add a verbatim transcript, or connect transcription (automatic-speech-recognition) in the environment',
-  transcription_failed: 'transcription failed (temporary service error), so not used: redo it later',
-  transcription_blocked: 'transcription was blocked by the provider (content filter), so not used: add a verbatim transcript, or use a different transcription',
   language_unknown: 'the language could not be identified, so not used: give language in the material',
   duplicate_audio: 'the same audio as another segment, so not used: duplicates need no fix',
   audio_unrecognized: 'the audio format was not recognized, so not used: convert to wav, mp3, flac, ogg or m4a',

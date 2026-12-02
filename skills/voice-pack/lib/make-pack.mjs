@@ -24,7 +24,7 @@
 //         audio,        必填。{ bytes: Uint8Array, mimeType: 'audio/…' }（protocol/lib/audio-clip.mjs）。库不收路径、网址：路径是命令行层读成字节的。
 //                       不是包能放的格式的（带视频轨的 mp4、mov、mkv，别的格式），做包用 ffmpeg 取第一路音轨、存成 WAV（lib/make-pack-take-audio.mjs）；外部资源（externalUrl）不取，用不上
 //         text?,        这段录音里说的原话（逐字文本）。可以不给、给空串或 null：就是「没有文本」，环境有 automatic-speech-recognition 时转写，
-//                       没有就不能用（report 里写 no_text）。没有文本的片段当不了参考，也当不了留出录音
+//                       照常用（report 里 hasText 是 false），配音的环境自己识别（models/scene3.md）。没有文字的片段当不了留出录音（留出录音要有字才能对）
 //         scriptText?,  照台本配出来的录音：配它用的台本（带提示、名字、停顿、标签、舞台说明都行；念出来的字是去掉它们以后的字，protocol/lib/spoken-words.mjs 的 spokenWords）。
 //                       没给 text、也没给 annotatedText、也没写 trim，台本念出来有字的（带音素标记的也是：标记去掉，里面的音素留着），段的文字就是台本念出来的字（textSource 'script'），不转写：转写服务出错也照样做成参考。
 //                       超过 20 秒的，在句末切开，文字是切留下的那几句（lib/make-pack-take-audio.mjs、lib/cut-at-sentence-end.mjs）。给了 text 的，文字照给的。标注由写台本的一方写（没给 annotatedText 的）：台本的提示放在它后面的字前面，停顿写成 [pause] 留在原处，名字、声音、语言标签、舞台说明去掉（lib/script-annotation.mjs），不听；台本没有提示的，标注就是台本的字。超过 20 秒切开的，标注只留切留下的那几句的提示；留下的几句没有提示的，标注就是留下的字。不是有字的字符串报 make_pack_input_invalid
@@ -168,8 +168,7 @@
 //
 // 抛出的错误（VoicePackError；code 小写下划线，details 里放什么在抛出处写明）：
 //   make_pack_input_invalid     输入不合约定。details.field 是出问题的字段（segments[2].audio、segments[2].tag、setups[0].referenceTag、setups[0].expressiveness……），details.problem 说哪里不对；设定合成的开头的提示超过 lib/cue-length.mjs 的 MAX_OPENING_CUE_WORDS 个词时 field 是 setups[0]，details 另有 words、limit
-//   make_pack_no_material       没有一段能用，做不出包。details.unused 是没用上的原因和条数（{ no_text: 2, audio_undecodable: 1 }）；有段没有逐字文本、环境又没有
-//                               automatic-speech-recognition 时，details.missingCapability 是 'automatic-speech-recognition'，说明里写怎么办（接一个有转写的适配器，或者每段配上逐字文本）；
+//   make_pack_no_material       没有一段能用，做不出包。details.unused 是没用上的原因和条数（{ duplicate_audio: 2, audio_undecodable: 1 }）；没有文字的段不算没用上（照常用）
 //                               有段不是包能放的格式、环境又没有 ffmpeg 取音轨时，details.missingRuntime 是 'ffmpeg'，说明里写怎么办（装上 ffmpeg，或者先转成包能放的格式）。
 //                               花钱之前看得出的（规划里能用的段是 0）在规划之后、第一次调所需能力之前就报，dryRun 也报；转写以后才看得出的（转写不出文本、认不出语言）在挑参考时报
 //   make_pack_nothing_changed   发新版本，却和上一版比什么都没变（新补的素材没一段用得上、别的也没改）。details: { previous, unused }，不发空的新版本
@@ -187,10 +186,10 @@
 //   来自 lib/voice-pack.mjs（读上一版时用 verify: true），原样抛出：不在被改过的东西上发新版本。
 //
 // 用到的所需能力和运行时（签名都只写在 vocab/capability-signatures.md，这里不抄；缺了，只有用到它的那一步跳过，报告里写明）：
-//   @capability automatic-speech-recognition  没有文本的片段转写成文本；缺了，没有文本的片段没法补文本，不能用（no_text）。标提示标注时也用它量每段的停顿（lib/point-measure.mjs，量失败只用听的结果）。
-//                                  转写暂时出错（details.transient 为 true）先重试，每段最多转写 3 次（lib/call-attempts.mjs），试满了还没成才记成 transcription_failed，那一段用不上；
-//                                  被服务商拦下（provider_blocked）不重试，记成 transcription_blocked，那一段用不上，别的段照做；照暂时出错报的被拦下（details.problem 是 provider_blocked），
-//                                  照暂时出错再试，试满了、最后一次还被拦也记成 transcription_blocked（lib/make-pack-transcribe.mjs）；别的错原样往上传，不重试
+//   @capability automatic-speech-recognition  没有文本的片段转写成文本；缺了，没有文本的片段空着保留、不转写（lib/make-pack-transcribe.mjs）。标提示标注时也用它量每段的停顿（lib/point-measure.mjs，量失败只用听的结果）。
+//                                  转写暂时出错（details.transient 为 true）先重试，每段最多转写 3 次（lib/call-attempts.mjs），试满了还没成，那一段空着保留；
+//                                  被服务商拦下（provider_blocked）不重试，那一段空着保留，别的段照做；照暂时出错报的被拦下（details.problem 是 provider_blocked），
+//                                  照暂时出错再试，试满了也空着保留（lib/make-pack-transcribe.mjs）；调用方中止、凭据被拒、环境认不了这种语言原样往上传，别的错也是这一段空着保留
 //   @capability audio-text-to-text 挑默认段（lib/default-pick.mjs，默认段没点名、没沿用、候选至少两段时每种语言问一次）、
 //                                  给参考标提示标注（lib/segment-annotation.mjs，素材没给音色基底标签的段，同一次里顺带要一个短名字当标签）和盲听（lib/fidelity.mjs）；
 //                                  不给片段打情绪、风格的标签，也不为一个名字另调一次。
@@ -306,7 +305,7 @@ export async function makePack(env, input, options = {}) {
   const pinned = [...version.defaultSegments, ...items.filter((item) => item.previous === 'reference' && previousDefaults.includes(item.id)).map((item) => item.id)];
   const plan = buildPlan(env, items, settings, materialOptions, { pinned, cardLine: cardLine !== undefined });
   assertFitsFormat(env, items, plan, context, { maxReferences: materialOptions.maxReferences, reencoded: settings.loudness !== null, cardLine }); // 参考集的段数、包解开的总大小（连试听句）撞上格式的上限：转写之前就报（dryRun 也报）
-  assertSomeUsable(env, items); // 一段能用的都没有（筛掉了，或者没有逐字文本、环境又不能转写）：花钱之前就报 make_pack_no_material，dryRun 也报
+  assertSomeUsable(items); // 一段能用的都没有（筛掉了）：花钱之前就报 make_pack_no_material，dryRun 也报
   if (settings.dryRun === true) return dryRunOf({ plan, items, fresh, previous, versionNumber, steps, notes });
   await settings.onPlan?.(plan, { notes: noise === null ? [] : [noise] }); // 花钱之前：不花钱的几步都做完了，调用方在这里说明费用，抛错就停
 

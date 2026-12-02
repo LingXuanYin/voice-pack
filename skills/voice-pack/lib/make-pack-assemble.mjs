@@ -108,7 +108,7 @@ const sizeOf = (files) => [...(files ?? new Map()).values()].reduce((sum, bytes)
  * @returns {void} 撞上上限抛 VoicePackError
  */
 export function assertFitsFormat(env, items, plan, context, { maxReferences, reencoded, cardLine }) {
-  const usable = usableItems(env, items);
+  const usable = usableItems(items);
   const references = Math.min(usable.length - plan.holdouts, maxReferences ?? Number.POSITIVE_INFINITY);
   const limit = MANIFEST_SCHEMA.$defs.referenceSet.properties.segments.maxItems;
   if (references > limit) {

@@ -154,7 +154,7 @@ function readCandidates(candidates) {
  * synthetic 是 true 的（克隆出来的，不是这个人录的）也不行：留出录音是拿来和这个人的真录音比的。
  */
 const canBeHoldout = (candidate, settings) =>
-  candidate.synthetic !== true && candidate.plain !== false && candidate.tokens >= settings.minHoldoutTokens && (settings.maxSynthesisChars === undefined || settings.maxSynthesisChars === null || candidate.textChars <= settings.maxSynthesisChars);
+  candidate.synthetic !== true && candidate.plain !== false && candidate.tokens >= Math.max(1, settings.minHoldoutTokens) && (settings.maxSynthesisChars === undefined || settings.maxSynthesisChars === null || candidate.textChars <= settings.maxSynthesisChars);
 
 /** 标签组：按组的大小从大到小，一样大的先出现的在前。每个组里的成员按优先级从好到坏排。tagged 是这一组有没有原名（素材给的标签）。 */
 function groupsOf(ranked) {

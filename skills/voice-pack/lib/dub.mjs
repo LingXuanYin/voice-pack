@@ -198,7 +198,8 @@
 //      都没有就不传：请求里没有这个键，dub.json 里也没有，和以前一字不差，dub 不自己填一个（不按场景、不按情绪）。环境收不收、怎么用，是环境的事（vocab/capability-signatures.md），怎么取值、模型的读数在模型说明里（models/ 的「起伏」）。
 //      一个请求只带一个值：值不同的行不并进同一个请求（第 5a 步一场戏看它，规则在 lib/scene-in-request.mjs；第 5b 步短句并段也看它；第 5c 步同一个包同一章里的行值一样：一项自己是一章，一个包只用一套设定）。
 //      重跑时换了值（设定的也算，换了新版本的包），是新的请求，不沿用（cli/commands/dub.mjs 文件头「沿用」）。
-//      ref_text（两种调用一样）：参考段有提示标注（清单里的 annotatedText，逐字稿加上方括号提示的整句）就交它，模型就知道这段参考是怎么说的；没有就交逐字稿 text（lib/reference-pick.mjs 的 refTextOf）。
+//      ref_text（两种调用一样）：参考段有提示标注（清单里的 annotatedText，逐字稿加上方括号提示的整句）就交它，模型就知道这段参考是怎么说的；没有就交逐字稿 text（lib/reference-pick.mjs 的 refTextOf）；
+//        逐字稿也是空的（没有文字的段）就不给 ref_text 这个键，配音的环境自己识别。
 //        同语言、台词开头的第一个方括号是这个包认的名字的，开头再写这个名字（第 7c 步）。
 //      text：unit.spoken（提示都在原位，并进请求的停顿写成了量过的写法，第 5c 步）；前面加开头的提示（第 7a 步）；
 //      只声明了 phoneme-in-text 的，用上的拼音音素在这里换成 <phoneme> 标签（applyPhonemes，<speak> 包着，提示里面不换；整句转义，句子里的尖括号标签也转义了，见第 4 步）。
@@ -1264,6 +1265,8 @@ const cueToAdd = (opening) => (opening?.added === true ? opening.cue : null);
 const markedLine = (text, marks) => (marks === undefined ? lineNameOnly(text) : withLineLanguage(lineNameOnly(text), marks.language));
 /** 发给模型的参考的文字（第 7c 步）：跨语言的，开头写台词语言里的名字，结尾写参考的语言；同语言、台词开头是包名的（name），开头写这个名字。 */
 const markedReference = (text, marks, name) => (marks !== undefined ? withReferenceMarks(text, marks) : name === undefined ? text : `[${name}]${text}`);
+/** 参考文字那一项（ref_text，第 7 步）：参考段没有逐字稿（text 是空串，又没有提示标注）就不给这个键，配音的环境自己识别（models/scene3.md「Reference text and cue annotation」）；有就照 markedReference 写。 */
+const refTextPart = (segment, marks, name) => (refTextOf(segment) === '' ? {} : { ref_text: markedReference(refTextOf(segment), marks, name) });
 /** 这一段做请求的开头时，开头的提示占几个字（提示加上它和文字之间的空格；不加就是 0）：算进 maxChars（第 7a 步）。 */
 function openingChars(unit) {
   const cue = cueToAdd(unit.openingCue);
@@ -2293,7 +2296,7 @@ export async function dubScript(env, pack, script, options = {}) {
       turns: unit.scene.turns.map((turn, k) => ({ speaker: turn.speaker, text: markedLine(withOpening(turn.text, turn.openingCue), k === unit.scene.turns.length - 1 ? unit.languageMarks : undefined) })), // 提示在每一轮的文字里，开头的提示写在这一轮的最前面；一场戏是一个请求，语言提示写在最后一轮的末尾（第 7c 步）
       speakers: unit.scene.speakers.map((speaker) => {
         const { segment, clip } = references.get(referenceKey(speaker.pack, speaker.pick.segmentId));
-        return { ref_audio: clip, ref_text: markedReference(refTextOf(segment), speaker.languageMarks, speaker.referenceName) };
+        return { ref_audio: clip, ...refTextPart(segment, speaker.languageMarks, speaker.referenceName) };
       }),
       ...(unit.seed === undefined ? {} : { seed: unit.seed }), // 环境收 seed 才有（第 7 步）
       ...(unit.expressiveness === undefined ? {} : { expressiveness: unit.expressiveness }), // 取到了才有：调用方给的，或这一行用的设定、这个声音的全局值固定的（第 7 步）
@@ -2381,7 +2384,7 @@ export async function dubScript(env, pack, script, options = {}) {
     const { segment, clip } = references.get(referenceKey(unit.pack, unit.pick.segmentId));
     // 开头的提示（设定、调用方给的，文件头「设定」）写在最前面；SSML 的拼音音素：发送前在文字上换成标签（只声明了 phoneme-in-text 才有；没有声明、声明的是 phoneme-markers（标签已经在 spoken 里）、或这一句没有用到的，文字原样，提示里面不换）
     const sentText = applyPhonemes(markedLine(withOpening(spoken, unit.openingCue), unit.languageMarks), phonemesOf.get(owner) ?? [], { ssml: false }).text;
-    const call = { text: sentText, ref_audio: clip, ref_text: markedReference(refTextOf(segment), unit.languageMarks, unit.referenceName), ...(unit.seed === undefined ? {} : { seed: unit.seed }), ...(unit.expressiveness === undefined ? {} : { expressiveness: unit.expressiveness }) }; // seed：环境收 seed 才有；expressiveness：取到了才有，调用方给的或设定固定的（都在第 7 步）
+    const call = { text: sentText, ref_audio: clip, ...refTextPart(segment, unit.languageMarks, unit.referenceName), ...(unit.seed === undefined ? {} : { seed: unit.seed }), ...(unit.expressiveness === undefined ? {} : { expressiveness: unit.expressiveness }) }; // seed：环境收 seed 才有；expressiveness：取到了才有，调用方给的或设定固定的（都在第 7 步）
     if (offers.length > 0) call.enhancers = offers;
     const carrying = history.carry(unit); // 第 5d 步：因为放不下切开的一块，带前一块的录音和发出去的文字；没有就没有这个键
     if (carrying !== null) {

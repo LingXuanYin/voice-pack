@@ -5,8 +5,8 @@
 //
 // 语言（规矩只在这里写一遍）：
 //   素材给的（段自己的 language 盖过输入的 language）> 转写报出来的 > 从文字本身认（lib/line-hints.mjs 的 detectLanguages；拉丁字母的文字认不出是哪种语言）。
-//   认不出的这一段淘汰（language_unknown），在花钱挑默认段、标提示标注之前就淘汰。
-//   来源（languageSource）：'material'（素材给的）、'previous'（上一版带来的段）、'transcription'、'text'（从文字认的）。
+//   都认不出的这一段不淘汰（3.6.0 起，不做特例）：用整个包的语言补上（这次的各段里最常见的那种语言，平手取先出现的）；整个包一种语言都认不出，才是没有语言（见 resolveLanguages）。
+//   来源（languageSource）：'material'（素材给的）、'previous'（上一版带来的段）、'transcription'、'text'（从文字认的）、'pack'（整个包的语言补的）。
 // 音色基底标签（只有参考段有；留出录音不带标签，没用上的段也不写）：
 //   上一版带来的参考，是它在上一版里的标签；作者这次改了名的（input.retag，lib/make-pack-input.mjs），是改以后的标签。新段依次取：
 //     1. 素材给的（段的 tag，读输入时去掉了两头空白；作者给的和库里给的不分，都是素材给的）；
@@ -84,14 +84,29 @@ export function languageBeforeSpending(item) {
 }
 
 /**
- * 定每一段的语言：素材给的 > 转写报的 > 从文字本身认。认不出的这一段没用上（language_unknown）。
+ * 定每一段的语言：素材给的 > 转写报的 > 从文字本身认；都认不出的用整个包的语言补（各段里最常见的语言，平手取先出现的；做包输入给的语言已经是素材给的，见 lib/make-pack-input.mjs）。
+ * 整个包一种语言都认不出：这些段没有语言，清单的语言标签必填（schema 的 languageTag），没法写进包，只能淘汰（language_unknown）。
  */
 export function resolveLanguages(items) {
+  const found = new Map(); // languageKey -> { value, source, count, first }
+  const open = [];
   for (const item of items) {
     if (item.unused !== undefined) continue;
     const language = languageOf(item);
-    if (language === null) item.unused = { reason: 'language_unknown', details: {} };
-    else item.language = language;
+    if (language === null) {
+      open.push(item);
+      continue;
+    }
+    item.language = language;
+    const key = languageKey(language.value);
+    const entry = found.get(key) ?? { value: language.value, count: 0, first: found.size };
+    entry.count += 1;
+    found.set(key, entry);
+  }
+  const main = [...found.values()].sort((a, b) => b.count - a.count || a.first - b.first)[0];
+  for (const item of open) {
+    if (main === undefined) item.unused = { reason: 'language_unknown', details: {} };
+    else item.language = { value: main.value, source: 'pack' };
   }
 }
 
